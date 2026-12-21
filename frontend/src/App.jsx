@@ -12,6 +12,7 @@ import Overview from './Overview.jsx';
 import Records from './Records.jsx';
 import Duplicates from './Duplicates.jsx';
 import MyMonth from './MyMonth.jsx';
+import Incoming from './Incoming.jsx';
 import History from './History.jsx';
 import PaymentModal from './PaymentModal.jsx';
 import StudentForm from './StudentForm.jsx';
@@ -80,6 +81,7 @@ function Shell() {
   const [dupReport, setDupReport] = useState(null);
   const [dupLoading, setDupLoading] = useState(false);
   const [approvals, setApprovals] = useState([]);
+  const [incoming, setIncoming] = useState([]);
 
   // ---------- dialogs ----------
   const [payTarget, setPayTarget] = useState(null); // { student, warning }
@@ -98,7 +100,7 @@ function Shell() {
     setIsLoggedIn(false);
     setUser(null);
     setView(null);
-    setStudents([]); setReport(null); setPortfolio(null); setRepRows(null); setDupReport(null); setApprovals([]); setAllUsers([]);
+    setStudents([]); setReport(null); setPortfolio(null); setRepRows(null); setDupReport(null); setApprovals([]); setAllUsers([]); setIncoming([]);
     setRepFilter('all');
   };
 
@@ -162,7 +164,11 @@ function Shell() {
     try { setApprovals(await api.get(`/approvals/history${canManage ? `?location=${location}` : ''}`)); } catch (e) { if (!e.handled) console.error(e); }
   };
 
-  const refreshAll = () => { loadMonth(); loadPortfolio(); loadDuplicates(); if (view === 'history') loadApprovals(); };
+  const loadIncoming = async () => {
+    try { setIncoming(await api.get('/incoming')); } catch (e) { if (!e.handled) console.error(e); }
+  };
+
+  const refreshAll = () => { loadIncoming(); loadMonth(); loadPortfolio(); loadDuplicates(); if (view === 'history') loadApprovals(); };
 
   // restore session
   useEffect(() => { if (isLoggedIn && !user) loadProfile().then((me) => { if (!me) setIsLoggedIn(!!readStored('access_token', '')); }); }, []);
@@ -183,7 +189,7 @@ function Shell() {
     return () => window.removeEventListener('hashchange', onHash);
   }, [allowedViews]);
 
-  useEffect(() => { if (user) { loadUsers(); loadDuplicates(); } }, [user?.id]);
+  useEffect(() => { if (user) { loadUsers(); loadDuplicates(); loadIncoming(); } }, [user?.id]);
   useEffect(() => { if (user) loadMonth(); }, [user?.id, month, location, repFilter]);
   useEffect(() => { if (user) { setPortfolio(null); loadPortfolio(); } }, [user?.id, location]);
   useEffect(() => { if (user && view === 'history') loadApprovals(); }, [user?.id, view, location]);
@@ -268,8 +274,8 @@ function Shell() {
         const repId = canManage ? Number(f.rep_id) : null;
         if (canManage && !repId) { ui.toast({ tone: 'error', title: 'Choose which admissions rep this record belongs to.' }); return; }
         const { rep_id, status, ...rest } = f;
-        await api.post('/students', { ...rest, status: st.isGraduate ? 'graduated' : 'active', is_graduate: st.isGraduate, month, ...(canManage ? { rep_id: repId } : {}) });
-        ui.toast({ title: `${f.name} added`, action: st.prefill ? { label: 'View graduates', onClick: () => go('graduates') } : undefined });
+        await api.post('/students', { ...rest, status: st.isGraduate ? 'graduated' : 'active', is_graduate: st.isGraduate, month: st.month || month, ...(st.incomingId ? { incoming_id: st.incomingId } : {}), ...(canManage ? { rep_id: repId } : {}) });
+        ui.toast({ title: `${f.name} added`, action: st.month && st.month !== month ? { label: `Go to ${monthName(st.month, { month: 'short', year: 'numeric' })}`, onClick: () => go('enrolled', { month: st.month }) } : st.prefill && !st.incomingId ? { label: 'View graduates', onClick: () => go('graduates') } : undefined });
       } else {
         const s = st.student;
         const payload = {
@@ -302,6 +308,20 @@ function Shell() {
         rep_id: s.rep_id ? String(s.rep_id) : '',
       },
     });
+  };
+
+  // The commission % starts empty on purpose: the reviewer decides it, the Desk doesn't know it
+  const addIncoming = (r) => setFormState({
+    mode: 'add', isGraduate: false, incomingId: r.id, month: r.won_on.slice(0, 7),
+    prefill: {
+      name: r.name, program: r.program, email: r.email || '', start_date: '', tuition_amount: r.tuition_amount,
+      commission_percentage: '', payment_type: r.payment_type, rep_id: r.rep_id ? String(r.rep_id) : '',
+    },
+  });
+  const dismissIncoming = async (r) => {
+    const ok = await ui.confirm({ title: `Leave ${r.name} out?`, message: 'It disappears from this list and no commission is recorded. You can still add the student by hand.', confirmLabel: 'Leave out', tone: 'danger' });
+    if (!ok) return;
+    try { await api.post(`/incoming/${r.id}/dismiss`); ui.toast({ title: `${r.name} left out` }); loadIncoming(); } catch (e) { reportError(ui.toast, e, 'Could not update'); }
   };
 
   const deleteRecord = async (s) => {
@@ -473,6 +493,10 @@ function Shell() {
 
         {/* ----- screen ----- */}
         <main className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          {(view === 'overview' || view === 'enrolled' || view === 'mymonth') && location === 'USA' && incoming.length > 0 && (
+            <Incoming rows={incoming} canAdd={canAdd} showRep={canManage} onAdd={addIncoming} onDismiss={dismissIncoming} />
+          )}
+
           {view === 'overview' && canManage && (
             <Overview
               month={month} location={location} repFilter={repFilter} portfolio={portfolio} repRows={repRows}
@@ -531,6 +555,7 @@ function Shell() {
       )}
       {formState && (
         <StudentForm
+          fromDesk={!!formState.incomingId}
           mode={formState.mode} isGraduate={formState.isGraduate} student={formState.student} prefill={formState.prefill}
           month={month} reps={formReps} canPickRep={canManage} defaultRepId={defaultRepId} isSuperAdmin={isSuperAdmin}
           onClose={() => setFormState(null)} onSubmit={submitForm}

@@ -90,6 +90,33 @@ class Student(Base):
         """What is still left to pay on this record."""
         return max((self.commission_amount or 0.0) - self.paid_total, 0.0)
 
+class IncomingEnrollment(Base):
+    """A confirmed enrollment sent by the Admissions Desk, waiting for a person to add it.
+
+    It carries no commission: whoever reviews it sets the percentage, and only then a
+    Student record exists.
+    """
+    __tablename__ = "incoming_enrollments"
+
+    id = Column(Integer, primary_key=True)
+    source_key = Column(String, unique=True, index=True)  # one per Desk enrollment
+    name = Column(String)
+    email = Column(String, nullable=True, index=True)
+    program = Column(String)
+    tuition_amount = Column(Float, default=0.0)
+    payment_type = Column(String, default="other")
+    won_on = Column(Date)
+    rep_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
+    status = Column(String, default="pending", index=True)  # pending, added, dismissed
+    student_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    rep = relationship("User", foreign_keys=[rep_id])
+
+    @property
+    def rep_name(self):
+        return self.rep.display_name if self.rep else None
+
 class Approval(Base):
     """One approval per rep per month."""
     __tablename__ = "approvals"

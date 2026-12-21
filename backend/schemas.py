@@ -61,6 +61,34 @@ class StudentCreate(BaseModel):
     month: str  # YYYY-MM format
     # Admin/Marcelo must say which rep a record belongs to; reps always own what they add
     rep_id: Optional[int] = None
+    # Set when the record comes from the Admissions Desk queue
+    incoming_id: Optional[int] = None
+
+class IncomingCreate(BaseModel):
+    source_key: str
+    name: str
+    email: Optional[str] = None
+    program: str
+    tuition_amount: float = 0.0
+    payment_type: str = "other"
+    won_on: date
+    rep_email: Optional[str] = None
+    rep_name: Optional[str] = None
+
+class IncomingResponse(BaseModel):
+    id: int
+    name: str
+    email: Optional[str] = None
+    program: str
+    tuition_amount: float
+    payment_type: str
+    won_on: date
+    rep_id: Optional[int] = None
+    rep_name: Optional[str] = None
+    status: str
+
+    class Config:
+        from_attributes = True
 
 class StudentUpdate(BaseModel):
     name: Optional[str] = None

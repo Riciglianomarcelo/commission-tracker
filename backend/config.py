@@ -7,6 +7,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 720  # 12 hours — this is an internal tool used through a work day
     refresh_token_expire_days: int = 7
+    # Shared with the Admissions Desk. Empty = the integration is off.
+    integration_key: str = os.getenv("INTEGRATION_KEY", "")
     environment: str = os.getenv("ENVIRONMENT", "development")
 
     class Config:

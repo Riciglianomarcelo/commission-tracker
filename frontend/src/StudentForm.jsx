@@ -9,7 +9,7 @@ const emptyForm = (isGraduate) => ({
 
 // One form for adding and editing a record, shown in a dialog so the tables stay uncluttered.
 export default function StudentForm({
-  mode, isGraduate, student, month, reps, canPickRep, defaultRepId, isSuperAdmin, prefill, onClose, onSubmit,
+  mode, isGraduate, student, month, reps, canPickRep, defaultRepId, isSuperAdmin, prefill, fromDesk, onClose, onSubmit,
 }) {
   const [f, setF] = useState(() => (mode === 'edit' ? {
     name: student.name, program: student.program, email: student.email || '', start_date: student.start_date,
@@ -50,7 +50,7 @@ export default function StudentForm({
       open
       size="lg"
       title={title}
-      subtitle={mode === 'add' ? (prefill ? 'Pre-filled from the enrolled record — adjust the commission % if needed. The enrolled record stays as it is.' : 'Recorded against the commission month currently selected.') : undefined}
+      subtitle={mode === 'add' ? (fromDesk ? `Confirmed in the Admissions Desk. Add the start date and the commission %, and check the rest.` : prefill ? 'Pre-filled from the enrolled record — adjust the commission % if needed. The enrolled record stays as it is.' : 'Recorded against the commission month currently selected.') : undefined}
       onClose={onClose}
       footer={
         <>
