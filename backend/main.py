@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, status, Body
+from fastapi import FastAPI, Depends, HTTPException, status, Body, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -7,18 +7,20 @@ from sqlalchemy import func
 from datetime import datetime, timedelta, date
 from typing import Optional
 from database import engine, get_db, SessionLocal
-from models import Base, User, Student, Approval, AuditLog, LOCATIONS
+from models import Base, User, Student, Approval, AuditLog, IncomingEnrollment, LOCATIONS
 from migrations import run_migrations
 from schemas import (
     UserCreate, UserUpdate, UserResponse, UserLogin, ChangePasswordRequest, TokenResponse,
     StudentCreate, StudentUpdate, StudentResponse, DuplicateGroup, DuplicateReport, PaymentUpdate,
-    ApprovalCreate, ApprovalResponse, MonthlyReportResponse, RepMonthSummary
+    ApprovalCreate, ApprovalResponse, MonthlyReportResponse, RepMonthSummary,
+    IncomingCreate, IncomingResponse
 )
 from auth_utils import (
     hash_password, verify_password, create_access_token,
     create_refresh_token, verify_token
 )
 from config import settings
+import hmac
 import os
 import re
 import unicodedata
@@ -381,6 +383,65 @@ def update_user(user_id: int, update: UserUpdate, user: User = Depends(get_curre
 
 # ==================== STUDENT ENDPOINTS ====================
 
+# ---------- Enrollments coming from the Admissions Desk ----------
+def visible_incoming(db: Session, user: User):
+    """Waiting for review. Reps see their own; Admin/Marcelo see all, including ones with no rep."""
+    q = db.query(IncomingEnrollment).filter(IncomingEnrollment.status == "pending")
+    return q if user.role in MANAGERS else q.filter(IncomingEnrollment.rep_id == user.id)
+
+@app.post("/api/v1/integrations/enrollments", response_model=IncomingResponse)
+def receive_enrollment(data: IncomingCreate, x_integration_key: str = Header(default=""), db: Session = Depends(get_db)):
+    """Called by the Admissions Desk when a deal is Won. Safe to call again with the same source_key."""
+    if not settings.integration_key:
+        raise HTTPException(status_code=503, detail="Integration not configured")
+    if not hmac.compare_digest(x_integration_key.encode(), settings.integration_key.encode()):
+        raise HTTPException(status_code=401, detail="Invalid integration key")
+
+    existing = db.query(IncomingEnrollment).filter(IncomingEnrollment.source_key == data.source_key).first()
+    if existing:
+        return existing
+
+    # The rep: same email, or the same username before the @, or the same name
+    email = (data.email or "").strip().lower() or None
+    rep_email = (data.rep_email or "").strip().lower()
+    reps = db.query(User).filter(User.role == "ADMISSIONS_REP", User.location == "USA", User.is_active == True).all()
+    rep = (next((r for r in reps if rep_email and (r.email or "").lower() == rep_email), None)
+           or next((r for r in reps if rep_email and r.username.lower() == rep_email.split("@")[0]), None)
+           or next((r for r in reps if data.rep_name and norm_name(r.full_name) and norm_name(r.full_name) == norm_name(data.rep_name)), None))
+
+    # Already recorded by hand (any month): keep it out of the queue
+    match = None
+    if email:
+        match = db.query(Student).filter(func.lower(Student.email) == email, Student.is_graduate == False).first()
+    if not match:
+        match = next((s for s in db.query(Student).filter(Student.is_graduate == False, Student.location == "USA").all()
+                      if norm_name(s.name) and norm_name(s.name) == norm_name(data.name)), None)
+
+    row = IncomingEnrollment(
+        source_key=data.source_key, name=data.name, email=email, program=data.program,
+        tuition_amount=data.tuition_amount, won_on=data.won_on, rep_id=rep.id if rep else None,
+        payment_type=data.payment_type if data.payment_type in ("cash", "financed", "other") else "other",
+        status="added" if match else "pending", student_id=match.id if match else None,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+@app.get("/api/v1/incoming", response_model=list[IncomingResponse])
+def list_incoming(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return visible_incoming(db, user).order_by(IncomingEnrollment.won_on, IncomingEnrollment.id).all()
+
+@app.post("/api/v1/incoming/{incoming_id}/dismiss", response_model=IncomingResponse)
+def dismiss_incoming(incoming_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = visible_incoming(db, user).filter(IncomingEnrollment.id == incoming_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="That enrollment is no longer waiting for review")
+    row.status = "dismissed"
+    db.commit()
+    log_action(db, user, "dismiss", "IncomingEnrollment", row.id, f"Dismissed {row.name}", row.won_on.strftime("%Y-%m"))
+    return row
+
 @app.post("/api/v1/students", response_model=StudentResponse)
 def create_student(
     student: StudentCreate,
@@ -397,6 +458,13 @@ def create_student(
         if not student.rep_id:
             raise HTTPException(status_code=422, detail="Choose which admissions rep this record belongs to")
         rep = get_rep(db, student.rep_id)
+
+    # A record that comes from the Admissions Desk queue can only be used once
+    incoming = None
+    if student.incoming_id:
+        incoming = visible_incoming(db, user).filter(IncomingEnrollment.id == student.incoming_id).with_for_update().first()
+        if not incoming:
+            raise HTTPException(status_code=404, detail="That enrollment is no longer waiting for review")
 
     # Check for duplicate (same email + month)
     if student.email:
@@ -433,6 +501,10 @@ def create_student(
         created_by=user.id
     )
     db.add(new_student)
+    if incoming:
+        db.flush()
+        incoming.status = "added"
+        incoming.student_id = new_student.id
     db.commit()
     db.refresh(new_student)
 
